@@ -1,0 +1,9 @@
+setuptools==80.0.0
+wheel==0.45.1
+pytest==9.0.3
+ruff==0.15.0
+pluggy==1.6.0
+iniconfig==2.3.0
+packaging==25.0
+Pygments==2.20.0
+colorama==0.4.6; sys_platform == "win32"
