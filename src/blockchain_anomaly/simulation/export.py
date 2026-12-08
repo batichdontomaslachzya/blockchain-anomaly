@@ -151,7 +151,7 @@ def truth(ledger):
                 supply={"native" if k is None else k: v for k, v in ledger.supply.items()})
 
 
-def run(cfg, directory):
+def run(cfg, directory, *, receipt_source=None):
     directory = Path(directory)
     if directory.exists() and any(directory.iterdir()):
         raise FileExistsError(directory)
@@ -174,10 +174,12 @@ def run(cfg, directory):
                                      ledger.accounts[pool.vault_b].balance))
 
     trace(0)
+    source = generate if receipt_source is None else receipt_source
     with ParquetSink(directory/"observed", OBSERVED, network=ledger.network) as sink, \
             ParquetSink(metadata_dir, ["observation_coverage"], network=ledger.network) as meta:
         exporter = Export(sink, meta, ledger)
-        for i, r in enumerate(generate(cfg, ledger, wallets, tokens), 1):
+        i = 0
+        for i, r in enumerate(source(cfg, ledger, wallets, tokens), 1):
             exporter.transaction(r)
             status["success" if r.success else "failed"] += 1
             if not r.success:
@@ -196,6 +198,8 @@ def run(cfg, directory):
             if i % 100 == 0 or i == cfg.transactions:
                 ledger.check()
                 trace(i)
+        if i != cfg.transactions:
+            raise AssertionError("Receipt count differs from configuration")
         exporter.dimensions()
     ledger.check()
     final = truth(ledger)

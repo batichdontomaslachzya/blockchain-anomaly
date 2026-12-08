@@ -29,16 +29,6 @@ def render(results, path):
         ax.legend(fontsize=8)
     save(fig, "operation_types.png")
 
-    fig, ax = plt.subplots(figsize=(9, 5))
-    for result in results:
-        values = sorted(result["account_participation"])
-        ax.step(values, [(i+1)/len(values) for i in range(len(values))],
-                where="post", label=f"Seed {result['seed']}")
-    ax.set(xscale="symlog", xlabel="Transactions involving an account (excluding fee treasury)",
-           ylabel="Empirical cumulative fraction", title="Account activity")
-    ax.legend()
-    save(fig, "account_activity.png")
-
     fig, ax = plt.subplots(figsize=(10, 5))
     for result in results:
         arrivals = dict(result["arrivals"])
@@ -77,15 +67,40 @@ def render(results, path):
             ax.set_visible(False)
     save(fig, "amm_reserves.png")
 
+    render_population_status(results, path)
+
+
+def render_population_status(results, path, *, activity_name="account_activity.png",
+                             status_name="execution_status.png"):
+    """Consistent status colors and a zero-inclusive participation ECDF."""
+    def save(fig, name):
+        fig.tight_layout()
+        fig.savefig(path/name, dpi=140)
+        plt.close(fig)
+
+    n = len(results)
+    fig, ax = plt.subplots(figsize=(9, 5))
+    for result in results:
+        values = sorted(result["account_participation"])
+        zero = sum(v == 0 for v in values)
+        # Start at the origin and preserve inactive accounts in the denominator.
+        ax.step([0, *values], [0, *((i+1)/len(values) for i in range(len(values)))],
+                where="post", label=f"Seed {result['seed']} (zero: {zero}/{len(values)})")
+    ax.set(xscale="symlog", xlabel="Transactions involving an account (excluding fee treasury)",
+           ylabel="Empirical cumulative fraction", title="Account activity")
+    ax.legend()
+    save(fig, activity_name)
+
     fig, ax = plt.subplots(figsize=(8, 5))
     for index, result in enumerate(results):
         success = result["status"].get("success", 0)
         failed = result["status"].get("failed", 0)
-        ax.bar(index, success, label="Success" if index == 0 else None)
-        ax.bar(index, failed, bottom=success, label="Failed" if index == 0 else None)
+        ax.bar(index, success, color="#55A868", label="Success" if index == 0 else None)
+        ax.bar(index, failed, bottom=success, color="#C44E52",
+               label="Failed" if index == 0 else None)
         ax.text(index, success+failed, f"{100*failed/(success+failed):.2f}% failed",
                 ha="center", va="bottom")
     ax.set_xticks(range(n), [str(r["seed"]) for r in results])
     ax.set(xlabel="Seed", ylabel="Transactions", title="Execution status")
     ax.legend()
-    save(fig, "execution_status.png")
+    save(fig, status_name)
