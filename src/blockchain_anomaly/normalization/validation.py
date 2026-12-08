@@ -121,6 +121,38 @@ def validate(db, directory, scope, prefix, research_prefix=None):
                or specified_in_atoms<0 or specified_out_atoms<0 or minimum_out_atoms<0
                or maximum_in_atoms<0 or fee_atoms<0
         """
+        if scope == "synthetic":
+            # The simulator supplies execution evidence, unlike the observed RPC corpora.
+            del checks["unverified_actual_swaps"]
+            checks["synthetic_actual_swaps"] = f"""
+                select count(*) from {t}swaps s
+                where s.network not like 'synthetic-%'
+                   or s.specified_in_atoms<0 or s.specified_out_atoms<0
+                   or s.minimum_out_atoms<0 or s.maximum_in_atoms<0
+                   or (s.outcome='settled' and (
+                    s.amount_evidence<>'synthetic_execution'
+                    or s.actual_in_atoms is null or s.actual_out_atoms is null
+                    or s.actual_in_atoms<=0 or s.actual_out_atoms<=0
+                    or s.actual_in_atoms is distinct from s.specified_in_atoms
+                    or s.minimum_out_atoms is null or s.actual_out_atoms<s.minimum_out_atoms
+                    or s.fee_atoms is null or s.fee_atoms<0 or s.fee_atoms>=s.actual_in_atoms
+                    or (select count(*) from {t}transfers tr
+                        where tr.network=s.network and tr.tx_id=s.tx_id
+                          and tr.instruction_id=s.instruction_id
+                          and tr.outcome='settled' and tr.asset_type='token')<>2
+                    or not exists(select 1 from {t}transfers tr
+                        where tr.network=s.network and tr.tx_id=s.tx_id
+                          and tr.instruction_id=s.instruction_id and tr.outcome='settled'
+                          and tr.mint=s.mint_in and tr.amount_atoms=s.actual_in_atoms
+                          and tr.authority=s.actor)
+                    or not exists(select 1 from {t}transfers tr
+                        where tr.network=s.network and tr.tx_id=s.tx_id
+                          and tr.instruction_id=s.instruction_id and tr.outcome='settled'
+                          and tr.mint=s.mint_out and tr.amount_atoms=s.actual_out_atoms
+                          and tr.authority=s.pool)))
+                   or (s.outcome<>'settled' and (s.actual_in_atoms is not null
+                       or s.actual_out_atoms is not null or s.fee_atoms is not null))
+            """
         checks["coverage"] = f"""
             select count(*) from {t}observation_coverage
             where observations<1 or status not in ('consistent','conflict')
