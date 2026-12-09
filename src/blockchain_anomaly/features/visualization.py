@@ -28,7 +28,7 @@ def simple_example():
     return g
 
 
-def analytical_plots(reports):
+def connectivity_plot(reports):
     g=simple_example()
     simple=project(g)
     pos={"A":(-1,0),"B":(0,0),"C":(1,0),"D":(2,0),"E":(0,-1)}
@@ -38,10 +38,15 @@ def analytical_plots(reports):
         node_color=[BLUE if v in components[0] else ORANGE for v in simple],
         labels={v:v for v in simple},font_color="white")
     ax.set_title("Weak and strong components | analytical transfer projection",loc="left")
-    ax.text(.02,.02,"Weak: {A,B,C,D}, {E} | Strong: {A,B}, {C}, {D}, {E}",
-            transform=ax.transAxes,fontsize=10)
+    ax.text(.02,-.04,"Weak: {A,B,C,D}, {E} | Strong: {A,B}, {C}, {D}, {E}",
+            transform=ax.transAxes,fontsize=10,clip_on=False)
     ax.axis("off")
     save(fig,reports/"connectivity_components")
+
+
+def analytical_plots(reports):
+    connectivity_plot(reports)
+    g=simple_example()
     matrix=nx.to_numpy_array(g,nodelist=list("ABCDE"),weight=None,dtype=int)
     fig,ax=plt.subplots(figsize=(6,5.5),layout="constrained")
     im=ax.imshow(matrix,cmap="Blues",vmin=0,vmax=2)
@@ -81,6 +86,24 @@ def analytical_plots(reports):
     save(fig,reports/"local_spectrum")
 
 
+def native_ecdf(store,reports):
+    # Single-asset ECDF: bounded, deterministic sample of known native observations.
+    amounts=[int(r["amount_atoms"]) for r in store.rows("""
+        SELECT amount_atoms FROM edges
+        WHERE relation='settled_transfer' AND asset='native' AND amount_atoms IS NOT NULL
+        ORDER BY md5(edge_id),edge_id LIMIT 1000
+    """)]
+    result=ecdf(amounts)
+    fig,ax=plt.subplots(figsize=(7.8,4.5),layout="constrained")
+    result.cdf.plot(ax=ax,color=BLUE)
+    ax.set_xscale("symlog",linthresh=1)
+    ax.set_xlim(left=0)
+    ax.set(xlabel="Native amount (atoms; symlog scale)",ylabel="Empirical CDF",ylim=(0,1.03))
+    ax.set_title(f"Known native transfers | training corpus, n={len(amounts)}",loc="left")
+    ax.grid(alpha=.2)
+    save(fig,reports/"financial_flow_ecdf")
+
+
 def observed_plots(graph_root,reports,graph_reports,corpus):
     with GraphStore(graph_root/corpus/"full") as store:
         g=store.transaction(first_tx(store,"settled_transfer",max_edges=30))
@@ -95,20 +118,7 @@ def observed_plots(graph_root,reports,graph_reports,corpus):
         fig,ax=plt.subplots(figsize=(9,6.8),layout="constrained")
         draw(ax,g,"Observed local graph | in-degree / out-degree counts",labels=names)
         save(fig,reports/"local_degrees")
-        # Single-asset ECDF: bounded, deterministic sample of known native observations.
-        amounts=[int(r["amount_atoms"]) for r in store.rows("""
-            SELECT amount_atoms FROM edges
-            WHERE relation='settled_transfer' AND asset='native' AND amount_atoms IS NOT NULL
-            ORDER BY md5(edge_id),edge_id LIMIT 1000
-        """)]
-        result=ecdf(amounts)
-        fig,ax=plt.subplots(figsize=(7.8,4.5),layout="constrained")
-        result.cdf.plot(ax=ax,color=BLUE)
-        ax.set_xscale("symlog",linthresh=1)
-        ax.set(xlabel="Native amount (atoms; symlog scale)",ylabel="Empirical CDF",ylim=(0,1.03))
-        ax.set_title(f"Known native transfers | training corpus, n={len(amounts)}",loc="left")
-        ax.grid(alpha=.2)
-        save(fig,reports/"financial_flow_ecdf")
+        native_ecdf(store,reports)
         with GraphStore(graph_root/corpus/"fields-50") as masked:
             tx=masked.rows("""
                 SELECT tx_id FROM edges WHERE relation='settled_transfer'
