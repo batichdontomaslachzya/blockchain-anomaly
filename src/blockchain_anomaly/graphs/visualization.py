@@ -48,7 +48,8 @@ def layout(graph):
     return nx.kamada_kawai_layout(ordered,scale=1.5)
 
 
-def draw(ax, graph, title, *, pos=None, labels=None, show_weights=False):
+def draw(ax, graph, title, *, pos=None, labels=None, show_weights=False,
+         highlight=None, show_roles=False):
     if pos is None:
         pos = layout(graph)
     ax.set_title(title, fontsize=11, loc="left", fontweight="bold")
@@ -78,6 +79,11 @@ def draw(ax, graph, title, *, pos=None, labels=None, show_weights=False):
             nx.draw_networkx_nodes(graph, pos, nodelist=subset, node_color=color,
                                    node_size=570 if len(graph)<12 else 320, linewidths=0.8,
                                    edgecolors="#263746", ax=ax)
+    if highlight in graph:
+        nx.draw_networkx_nodes(graph,pos,nodelist=[highlight],
+            node_color=NODE_COLORS[graph.nodes[highlight]["node_type"]],
+            node_size=710 if len(graph)<12 else 480,linewidths=2.8,
+            edgecolors="#bb251c",ax=ax)
     nx.draw_networkx_labels(graph, pos, labels={n:labels[n] for n in graph},
                             font_size=8 if len(graph)<12 else 7, ax=ax)
     grouped = {}
@@ -95,10 +101,19 @@ def draw(ax, graph, title, *, pos=None, labels=None, show_weights=False):
                 edge_color=RELATIONS.get(relation,"#84919a"),width=1.4,alpha=0.82,
                 arrows=True,arrowsize=12,node_size=520 if len(graph)<12 else 290,
                 connectionstyle=f"arc3,rad={radius}",style=style)
+            roles={"authority_change":"target", "previous_authority":"previous",
+                   "new_authority":"new", "delegate":"delegate"}
+            label=None
             if show_weights and u!=v:
                 weight=data.get("amount_atoms")
+                label="?" if weight is None else f"{int(weight):,}"
+            if show_roles and relation in roles:
+                label=roles[relation]+" | "+str(data.get("outcome") or "unknown")
+                if data.get("authority_type"):
+                    label+="\n"+str(data["authority_type"])
+            if label is not None and u!=v:
                 nx.draw_networkx_edge_labels(
-                    graph,pos,edge_labels={(u,v,key):"?" if weight is None else f"{int(weight):,}"},
+                    graph,pos,edge_labels={(u,v,key):label},
                     ax=ax,connectionstyle=f"arc3,rad={radius}",rotate=False,
                     font_size=8,font_color="#123e5c",node_size=520,
                     bbox=dict(boxstyle="round,pad=0.15",fc="white",ec="none",alpha=0.85))
@@ -111,6 +126,9 @@ def draw(ax, graph, title, *, pos=None, labels=None, show_weights=False):
                 for r in sorted({d["relation"] for _,_,d in graph.edges(data=True)})]
     if any(d.get("outcome") not in (None,"settled") for _,_,d in graph.edges(data=True)):
         handles.append(Line2D([0],[0],color="#777",linestyle="--",label="not settled"))
+    if highlight in graph:
+        handles.append(Line2D([0],[0],marker="o",color="none",markerfacecolor="white",
+                              markeredgecolor="#bb251c",markeredgewidth=2,label="central vertex"))
     ax.legend(handles=handles,loc="upper center",bbox_to_anchor=(0.5,-0.01),
               ncol=min(4,len(handles)),fontsize=7,frameon=False)
     ax.margins(0.16)
@@ -122,10 +140,10 @@ def save(fig, path):
     plt.close(fig)
 
 
-def single(graph, title, path, *, weights=False):
+def single(graph, title, path, *, weights=False, highlight=None, roles=False):
     fig,ax=plt.subplots(figsize=(9,6.5) if len(graph)>14 else (8,5.5),
                         layout="constrained")
-    draw(ax,graph,title,show_weights=weights)
+    draw(ax,graph,title,show_weights=weights,highlight=highlight,show_roles=roles)
     save(fig,path)
 
 
@@ -135,6 +153,21 @@ def first_tx(store, relation, *, max_edges=45):
         HAVING count(*)<=? AND count(*) FILTER(WHERE relation=?)>0
         ORDER BY count(*),tx_id LIMIT 1
     """,[max_edges,relation])[0]["tx_id"]
+
+
+def authority_example(store):
+    """Small observed authority operation with more than one decoded role."""
+    rows=store.rows("""
+        SELECT tx_id FROM edges GROUP BY tx_id
+        HAVING count(*)<=45
+            AND count(*) FILTER(WHERE relation='authority_change')>0
+            AND count(*) FILTER(WHERE relation IN
+                ('previous_authority','new_authority','delegate'))>0
+        ORDER BY count(*),tx_id LIMIT 1
+    """)
+    tx_id=rows[0]["tx_id"] if rows else first_tx(store,"authority_change")
+    return select_edges(store.transaction(tx_id),
+        {"authority_change","previous_authority","new_authority","delegate","contains"})
 
 
 def run(graph_root, reports, synthetic_root, corpus_summary, scenario_summary):
@@ -169,10 +202,11 @@ def run(graph_root, reports, synthetic_root, corpus_summary, scenario_summary):
         """)[0]
         where,params=store.causal_predicate(row["tx_id"],start_slot=row["slot"])
         local=store.neighborhood([row["node_id"]],2,where=where,params=params)
-        single(local,"Causal radius-two induced neighborhood",reports/"local_neighborhood")
-        auth=select_edges(store.transaction(first_tx(store,"authority_change")),
-            {"authority_change","previous_authority","new_authority","delegate","contains"})
-        single(auth,"Decoded authority roles | outcome retained",reports/"authority_graph")
+        single(local,"Causal radius-two induced neighborhood",reports/"local_neighborhood",
+               highlight=row["node_id"])
+        auth=authority_example(store)
+        single(auth,"Decoded authority roles | outcome retained",reports/"authority_graph",
+               roles=True)
         # A controlled descriptive selection is external to graph construction.
         with Path(scenario_summary).open(encoding="utf-8",newline="") as file:
             scenarios=[r for r in csv.DictReader(file) if r["corpus_id"]==corpus]
