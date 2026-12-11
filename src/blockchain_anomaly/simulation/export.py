@@ -23,6 +23,23 @@ def json_file(path, obj):
                     encoding="utf-8")
 
 
+def writable_accounts(ledger, payer, operations):
+    writable = {payer, ledger.treasury}
+    for op in operations:
+        if op.kind in ("native_transfer", "token_transfer", "swap"):
+            writable.update(k for k in (op.source, op.dest) if k is not None)
+        elif op.kind in ("approve", "revoke", "set_owner"):
+            writable.add(op.source)
+        elif op.kind in ("mint", "burn"):
+            writable.update(k for k in (op.source, op.dest, op.mint) if k is not None)
+        elif op.kind == "create_token":
+            writable.add(op.dest)
+        if op.kind == "swap" and op.pool in ledger.pools:
+            pool = ledger.pools[op.pool]
+            writable.update((pool.vault_a, pool.vault_b))
+    return writable
+
+
 class Export:
     def __init__(self, sink, metadata, ledger):
         self.sink = sink
@@ -52,6 +69,7 @@ class Export:
             self.types[key] = "program"
 
     def transaction(self, r):
+        self.programs.update(op.program_id for op in r.operations)
         keys = list(dict.fromkeys([r.payer, *r.signers, self.ledger.treasury,
                                    *(a for e in r.effects for a in e.operands)]))
         # Include every referenced identity, including prior authorities on attempted changes.
@@ -62,19 +80,7 @@ class Export:
                  error_json=None if r.success else json.dumps({"reason": r.error}),
                  fee_atoms=r.fee, signer_count=len(r.signers), alt_status="not_applicable",
                  instruction_status="compiled")
-        writable = {r.payer, self.ledger.treasury}
-        for op, effect in zip(r.operations, r.effects, strict=True):
-            if op.kind in ("native_transfer", "token_transfer", "swap"):
-                writable.update(k for k in (op.source, op.dest) if k is not None)
-            elif op.kind in ("approve", "revoke", "set_owner"):
-                writable.add(op.source)
-            elif op.kind in ("mint", "burn"):
-                writable.update(k for k in (op.source, op.dest, op.mint) if k is not None)
-            elif op.kind == "create_token":
-                writable.add(op.dest)
-            if op.kind == "swap" and op.pool in self.ledger.pools:
-                pool = self.ledger.pools[op.pool]
-                writable.update((pool.vault_a, pool.vault_b))
+        writable = writable_accounts(self.ledger, r.payer, r.operations)
         for key, index in positions.items():
             self.observe(key, r)
             self.put("transaction_accounts", tx_id=r.id, account_index=index,
@@ -83,11 +89,12 @@ class Export:
         for i, (op, effect, outcome) in enumerate(zip(r.operations, r.effects, r.outcomes,
                                                        strict=True)):
             iid = f"{i}:-"
-            program = PROGRAMS[op.kind]
+            program = op.program_id
             common = dict(tx_id=r.id, instruction_id=iid)
             self.put("instructions", **common, outer_index=i, stack_height=1,
                      program_id=program, raw_program_index=positions[program],
-                     parse_status="decoded", operation=op.kind, outcome=outcome)
+                     parse_status="opaque" if op.program is not None else "decoded",
+                     operation=op.kind, outcome=outcome)
             for ordinal, key in enumerate(effect.operands):
                 self.put("instruction_accounts", **common, ordinal=ordinal,
                          transaction_account_index=positions[key], account_id=key)
@@ -137,7 +144,7 @@ class Export:
                      evidence_types=[kind] if kind != "unknown" else [], **lifetime)
             if key in self.programs:
                 self.put("programs", program_id=key, program_name=key,
-                         decoder_supported=True, **lifetime)
+                         decoder_supported=not key.startswith("sim-opaque-"), **lifetime)
         self.put("assets", asset_id="native", asset_type="native", decimals=9)
         for mint, asset in sorted(self.ledger.assets.items()):
             self.put("assets", asset_id=mint, mint=mint, asset_type="token",
@@ -185,7 +192,7 @@ def run(cfg, directory, *, receipt_source=None):
             if not r.success:
                 failures[r.error] += 1
             activity[r.payer] += 1
-            participation.update(set(r.before) - {ledger.treasury} - set(PROGRAMS.values()))
+            participation.update(set(r.before) - {ledger.treasury} - exporter.programs)
             arrivals[ledger.clock//10000] += 1
             for op, effect, outcome in zip(r.operations, r.effects, r.outcomes, strict=True):
                 operations[op.kind, outcome] += 1

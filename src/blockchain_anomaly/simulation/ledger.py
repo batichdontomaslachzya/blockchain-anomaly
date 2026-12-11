@@ -56,6 +56,12 @@ class Operation:
     amount: int = 0
     pool: str | None = None
     minimum: int = 0
+    program: str | None = None
+    read_accounts: tuple[str, ...] = ()
+
+    @property
+    def program_id(self):
+        return self.program or PROGRAMS[self.kind]
 
 
 @dataclass
@@ -111,7 +117,8 @@ class Ledger:
         return sha256(f"{self.network}:{category}:{number}".encode()).hexdigest()
 
     def _genesis(self, key, account):
-        if self.sealed or key in self.accounts or key in PROGRAMS.values():
+        if (self.sealed or key in self.accounts or key in PROGRAMS.values()
+                or key.startswith("sim-opaque-")):
             raise ValueError("Invalid genesis identifier or sealed ledger")
         if type(account.balance) is not int or not 0 <= account.balance < 10**38:
             raise ValueError("Invalid opening balance")
@@ -186,7 +193,7 @@ class Ledger:
                 self.accounts[key] = replace(account)
 
     def operands(self, op):
-        keys = [op.actor, op.source, op.dest, op.mint, op.pool, PROGRAMS[op.kind]]
+        keys = [op.actor, op.source, op.dest, op.mint, op.pool, op.program_id, *op.read_accounts]
         if op.pool in self.pools:
             pool = self.pools[op.pool]
             keys.extend((pool.vault_a, pool.vault_b, pool.mint_a, pool.mint_b))
@@ -265,7 +272,8 @@ class Ledger:
             self.credit(b, op.amount)
         elif kind == "create_token":
             require(op.mint in self.assets and op.dest not in self.accounts
-                    and op.dest not in PROGRAMS.values() and op.dest is not None,
+                    and op.dest not in PROGRAMS.values() and op.dest is not None
+                    and not op.dest.startswith("sim-opaque-"),
                     "invalid_creation")
             self.accounts[op.dest] = Account("token_account", mint=op.mint, owner=op.actor)
         elif kind in ("token_transfer", "burn"):
@@ -304,6 +312,7 @@ class Ledger:
         elif kind == "invoke":
             # A read-only application invocation validates the referenced account.
             require(op.dest is None or op.dest in self.accounts, "invalid_account")
+            require(all(key in self.accounts for key in op.read_accounts), "invalid_account")
         else:
             raise ValueError("Unknown operation")
 
@@ -347,9 +356,12 @@ class Ledger:
         effect.swap.update(actual_in_atoms=op.amount, actual_out_atoms=output,
                            fee_atoms=fee, amount_evidence="synthetic_execution")
 
-    def execute(self, payer, operations, *, signers=None, gap_ms=1):
+    def execute(self, payer, operations, *, signers=None, gap_ms=1, fee_atoms=None):
         if not self.sealed or type(gap_ms) is not int or gap_ms < 0:
             raise ValueError("Ledger must be sealed; time must be causal")
+        charge = self.fee if fee_atoms is None else fee_atoms
+        if type(charge) is not int or not 0 <= charge < 10**38:
+            raise ValueError("Invalid transaction fee")
         operations = tuple(operations)
         if not operations or any(op.kind not in PROGRAMS for op in operations):
             raise ValueError("Nonempty known instructions required")
@@ -357,6 +369,12 @@ class Ledger:
                or type(op.minimum) is not int or not 0 <= op.minimum < 10**38
                for op in operations):
             raise ValueError("Instruction quantities must be nonnegative decimal128 integers")
+        if any((op.program is not None or op.read_accounts) and op.kind != "invoke"
+               or op.program is not None and (not isinstance(op.program, str)
+                                              or not op.program.startswith("sim-opaque-")
+                                              or op.program in self.accounts)
+               or self.treasury in op.read_accounts for op in operations):
+            raise ValueError("Invalid abstract invocation")
         signers = tuple(dict.fromkeys((payer,) if signers is None else signers))
         if any(s == self.treasury or
                self.accounts.get(s, Account("unknown")).kind != "wallet" for s in signers):
@@ -376,10 +394,10 @@ class Ledger:
         try:
             a = self.get(payer, "wallet")
             require(payer in signers, "missing_payer_signature")
-            require(a.balance >= self.fee, "insufficient_fee")
-            self.credit(self.accounts[self.treasury], self.fee)
-            a.balance -= self.fee
-            fee = self.fee
+            require(a.balance >= charge, "insufficient_fee")
+            self.credit(self.accounts[self.treasury], charge)
+            a.balance -= charge
+            fee = charge
         except Rejected as exc:
             error = str(exc)
         fee_state = self.snapshot(before)
